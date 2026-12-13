@@ -1,0 +1,59 @@
+# Secrets, API keys, and environment files (never commit!)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*credentials*.json
+*secret*.json
+*service-account*.json
+*service_account*.json
+secrets/
+.secrets/
+
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Generated outputs, logs, and ALL media / reference assets (never commit media files!)
+output/
+images_generated/
+thumbnails/
+logging/
+assets/
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+# Allow only the README dashboard documentation screenshot
+!docs/dashboard_preview.jpg
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
