@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import html
 import json
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -25,10 +27,11 @@ def load_run_manifests(output_base_dir: Path) -> list[dict[str, Any]]:
         llm_status = data.get("llm_status") or (
             "ENDED" if run_status == "completed" else ("FAILED" if run_status == "failed" else "RUNNING")
         )
+        run_id_nfc = unicodedata.normalize("NFC", manifest_path.parent.name)
         runs.append(
             {
-                "run_id": manifest_path.parent.name,
-                "story_name": res.get("story_name", manifest_path.parent.name),
+                "run_id": run_id_nfc,
+                "story_name": res.get("story_name", run_id_nfc),
                 "created_at": res.get("created_at", ""),
                 "status": run_status,
                 "llm_status": llm_status,
@@ -49,13 +52,33 @@ def render_dashboard_html(
     runs: list[dict[str, Any]],
     *,
     initial_run_id: str | None = None,
+    expected_story_name: str | None = None,
     live_api_mode: bool = False,
 ) -> str:
-    """Render a self-contained HTML+SVG analytics dashboard (INR pricing, LLM status, cached telemetry)."""
+    """Render a self-contained HTML+SVG analytics dashboard titled for the active story."""
     fx_rate, fx_source = fetch_usd_to_inr_rate()
+    norm_initial_id = unicodedata.normalize("NFC", initial_run_id) if initial_run_id else None
+    running_default = next((r["run_id"] for r in runs if r.get("status") == "running"), None)
+    effective_run_id = norm_initial_id or running_default or (runs[0]["run_id"] if runs else None)
+    matched_run = next((r for r in runs if r["run_id"] == effective_run_id), None)
+
+    initial_story_name = (
+        (matched_run.get("story_name") if matched_run else None)
+        or (expected_story_name.strip() if expected_story_name else None)
+        or "StoryNarrator Usage Dashboard"
+    )
+    escaped_story_title = html.escape(initial_story_name)
+    page_title = (
+        f"{escaped_story_title} — StoryNarrator Usage Dashboard"
+        if initial_story_name != "StoryNarrator Usage Dashboard"
+        else "StoryNarrator Usage Dashboard"
+    )
+
     payload = {
         "runs": runs,
-        "initial_run_id": initial_run_id or (runs[0]["run_id"] if runs else None),
+        "initial_run_id": effective_run_id,
+        "pinned_run_id": norm_initial_id,
+        "expected_story_name": expected_story_name.strip() if expected_story_name else None,
         "live_api_mode": live_api_mode,
         "fx": {"rate": fx_rate, "source": fx_source},
     }
@@ -67,7 +90,7 @@ def render_dashboard_html(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>StoryNarrator — Token Usage &amp; Context Window Dashboard</title>
+  <title>{page_title}</title>
   <style>
     :root {{
       --bg: #0b0e14;
@@ -106,12 +129,21 @@ def render_dashboard_html(
       padding-bottom: 12px;
       border-bottom: 1px solid var(--border);
     }}
+    .brand-kicker {{
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }}
     .title-group h1 {{
       margin: 0 0 4px;
       font-size: 20px;
       letter-spacing: -0.02em;
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 10px;
     }}
     .llm-pill {{
@@ -414,8 +446,9 @@ def render_dashboard_html(
   <div class="wrap">
     <header>
       <div class="title-group">
+        <div class="brand-kicker">StoryNarrator Usage Dashboard</div>
         <h1>
-          StoryNarrator Usage Dashboard
+          <span id="dashboardTitle">{escaped_story_title}</span>
           <span id="llmStatusBadge" class="llm-pill llm-ended">LLM CALLS: ENDED</span>
           <span id="liveBadge" class="live-dot" style="display:none;">LIVE</span>
           <span id="fxBadge" class="fx-pill"></span>
@@ -436,7 +469,30 @@ def render_dashboard_html(
     const BOOTSTRAP = {safe_json};
     let allRuns = BOOTSTRAP.runs || [];
     let activeRunId = BOOTSTRAP.initial_run_id;
+    let pinnedRunId = BOOTSTRAP.pinned_run_id || null;
+    let expectedStoryName = BOOTSTRAP.expected_story_name || null;
+    let userSelectedRun = false;
     let liveFx = BOOTSTRAP.fx || {{ rate: 86.5, source: "fallback" }};
+
+    function escapeHtml(s) {{
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }}
+
+    function updateDashboardTitle(storyName) {{
+      const clean = (storyName || "").trim();
+      const titleEl = document.getElementById("dashboardTitle");
+      if (clean) {{
+        titleEl.textContent = clean;
+        document.title = clean + " — StoryNarrator Usage Dashboard";
+      }} else {{
+        titleEl.textContent = "StoryNarrator Usage Dashboard";
+        document.title = "StoryNarrator Usage Dashboard";
+      }}
+    }}
 
     const fmtInt = (n) => Number(n || 0).toLocaleString("en-US");
     const getInrRate = (run) => Number(liveFx.rate || run?.usd_to_inr_rate || run?.result?.usage?.usd_to_inr_rate || 86.5);
@@ -637,12 +693,41 @@ def render_dashboard_html(
       fxBadge.textContent = `1 USD = ₹${{fxRate.toFixed(2)}} (${{fxSource}})`;
 
       if (!run || !run.result) {{
+        if (pinnedRunId && expectedStoryName) {{
+          updateDashboardTitle(expectedStoryName);
+          llmBadge.className = "llm-pill llm-running";
+          llmBadge.textContent = "LLM CALLS: STARTING";
+          meta.innerHTML = `Story: <strong>${{escapeHtml(expectedStoryName)}}</strong> &nbsp;·&nbsp; Run: <code>${{escapeHtml(pinnedRunId)}}</code> &nbsp;·&nbsp; Stage: <code>initializing_telemetry</code>`;
+          root.innerHTML = `
+            <section class="totals-strip" aria-label="Total Usage and Cost Summary">
+              <div class="totals-group">
+                <div class="totals-metric">
+                  <span class="totals-label">Total Tokens Used</span>
+                  <span class="totals-num" style="color:#f8fafc">0</span>
+                </div>
+                <div class="totals-metric">
+                  <span class="totals-label">Total Cost Incurred (INR)</span>
+                  <span class="totals-num" style="color:#4ade80">₹0.00</span>
+                </div>
+              </div>
+              <div class="totals-meta">
+                <span>Initializing fresh telemetry tracking for <strong>${{escapeHtml(expectedStoryName)}}</strong>...</span>
+              </div>
+            </section>
+            <div class="empty">Starting new story pipeline for <strong>${{escapeHtml(expectedStoryName)}}</strong>. Live audio, image, context-window, and INR cost metrics will appear here automatically as each scene runs.</div>
+          `;
+          return;
+        }}
+        updateDashboardTitle("");
         llmBadge.className = "llm-pill llm-ended";
         llmBadge.textContent = "LLM CALLS: IDLE";
         meta.textContent = "No generated story runs found yet.";
         root.innerHTML = '<div class="empty">Run <code>./run_all.sh</code> or <code>POST /generate</code> to create a story and populate usage telemetry.</div>';
         return;
       }}
+
+      const res = run.result;
+      updateDashboardTitle(res.story_name || run.story_name || expectedStoryName || run.run_id);
 
       const llmStatus = (run.llm_status || (run.status === "completed" ? "ENDED" : run.status === "failed" ? "FAILED" : "RUNNING")).toUpperCase();
       if (llmStatus === "ENDED") {{
@@ -656,7 +741,6 @@ def render_dashboard_html(
         llmBadge.textContent = "LLM CALLS: RUNNING";
       }}
 
-      const res = run.result;
       const usage = res.usage || {{ entries: [], timing: {{}} }};
       const entries = usage.entries || [];
       const timing = usage.timing || {{}};
@@ -845,12 +929,32 @@ def render_dashboard_html(
       renderContextLineSVG(document.getElementById("contextLineChart"), entries);
     }}
 
+    function getActiveRun() {{
+      if (activeRunId) {{
+        const matched = allRuns.find((r) => r.run_id === activeRunId);
+        if (matched) return matched;
+        // If this tab is pinned to a brand-new story starting up, do NOT fall back to an older story
+        if (pinnedRunId && activeRunId === pinnedRunId) return null;
+      }}
+      return allRuns[0] || null;
+    }}
+
     function syncSelector() {{
       const sel = document.getElementById("runSelect");
       const refreshBtn = document.getElementById("refreshBtn");
-      if (allRuns.length > 1 || BOOTSTRAP.live_api_mode) {{
+      const hasPendingPinned = Boolean(
+        pinnedRunId && expectedStoryName && !allRuns.some((r) => r.run_id === pinnedRunId)
+      );
+      if (allRuns.length > 1 || BOOTSTRAP.live_api_mode || hasPendingPinned) {{
         sel.style.display = "inline-block";
-        sel.innerHTML = allRuns.map((r) => `<option value="${{r.run_id}}" ${{r.run_id === activeRunId ? "selected" : ""}}>${{r.story_name}} (${{r.run_id}})</option>`).join("");
+        const options = [];
+        if (hasPendingPinned) {{
+          options.push(`<option value="${{escapeHtml(pinnedRunId)}}" ${{activeRunId === pinnedRunId ? "selected" : ""}}>${{escapeHtml(expectedStoryName)}} (Starting...)</option>`);
+        }}
+        allRuns.forEach((r) => {{
+          options.push(`<option value="${{escapeHtml(r.run_id)}}" ${{r.run_id === activeRunId ? "selected" : ""}}>${{escapeHtml(r.story_name)}} (${{escapeHtml(r.run_id)}})</option>`);
+        }});
+        sel.innerHTML = options.join("");
       }}
       if (BOOTSTRAP.live_api_mode) {{
         refreshBtn.style.display = "inline-block";
@@ -859,7 +963,19 @@ def render_dashboard_html(
 
     document.getElementById("runSelect").addEventListener("change", (e) => {{
       activeRunId = e.target.value;
-      renderRun(allRuns.find((r) => r.run_id === activeRunId));
+      userSelectedRun = true;
+      pinnedRunId = activeRunId;
+      const selected = getActiveRun();
+      if (selected && selected.story_name) {{
+        expectedStoryName = selected.story_name;
+      }}
+      try {{
+        const url = new URL(window.location.href);
+        url.searchParams.set("run_id", activeRunId);
+        if (expectedStoryName) url.searchParams.set("story_name", expectedStoryName);
+        window.history.replaceState(null, "", url.toString());
+      }} catch (_e) {{}}
+      renderRun(selected);
     }});
 
     async function pollRuns() {{
@@ -867,18 +983,25 @@ def render_dashboard_html(
         const resp = await fetch("/api/runs", {{ cache: "no-store" }});
         if (!resp.ok) return;
         const fresh = await resp.json();
-        const hadNone = !allRuns.length;
-        const activeWasRunning = allRuns.find((r) => r.run_id === activeRunId)?.status === "running";
         allRuns = fresh;
-        // Automatically switch to a newly started running story if none was selected or current wasn't pinned
-        const runningRun = allRuns.find((r) => r.status === "running");
-        if (runningRun && (hadNone || !activeRunId || activeWasRunning)) {{
-          activeRunId = runningRun.run_id;
+
+        if (pinnedRunId) {{
+          // Keep this story-dedicated tab locked on its story (new or resumed)
+          activeRunId = pinnedRunId;
+        }} else if (!userSelectedRun) {{
+          // Auto-switch unpinned tabs to any actively running story (new or resumed)
+          const runningRun = allRuns.find((r) => r.status === "running");
+          if (runningRun) {{
+            activeRunId = runningRun.run_id;
+          }} else if (!allRuns.find((r) => r.run_id === activeRunId) && allRuns.length) {{
+            activeRunId = allRuns[0].run_id;
+          }}
         }} else if (!allRuns.find((r) => r.run_id === activeRunId) && allRuns.length) {{
           activeRunId = allRuns[0].run_id;
         }}
+
         syncSelector();
-        renderRun(allRuns.find((r) => r.run_id === activeRunId) || allRuns[0]);
+        renderRun(getActiveRun());
       }} catch (_e) {{
         // Ignore transient network errors during reload
       }}
@@ -887,7 +1010,7 @@ def render_dashboard_html(
     document.getElementById("refreshBtn").addEventListener("click", pollRuns);
 
     syncSelector();
-    renderRun(allRuns.find((r) => r.run_id === activeRunId) || allRuns[0]);
+    renderRun(getActiveRun());
 
     if (BOOTSTRAP.live_api_mode) {{
       document.getElementById("liveBadge").style.display = "inline-flex";
@@ -899,7 +1022,14 @@ def render_dashboard_html(
 """
 
 
-def write_run_dashboard(output_dir: Path, result_dict: dict[str, Any]) -> Path:
+def write_run_dashboard(
+    output_dir: Path,
+    result_dict: dict[str, Any],
+    *,
+    status: str = "completed",
+    llm_status: str = "ENDED",
+    current_stage: str = "completed",
+) -> Path:
     """Write standalone interactive dashboard.html into output/[storyname_date]/."""
     run_id = output_dir.name
     usage = result_dict.get("usage") or {}
@@ -907,15 +1037,20 @@ def write_run_dashboard(output_dir: Path, result_dict: dict[str, Any]) -> Path:
         "run_id": run_id,
         "story_name": result_dict.get("story_name", run_id),
         "created_at": result_dict.get("created_at", ""),
-        "status": "completed",
-        "llm_status": "ENDED",
-        "llm_calls_ended": True,
-        "current_stage": "completed",
+        "status": status,
+        "llm_status": llm_status,
+        "llm_calls_ended": (llm_status == "ENDED"),
+        "current_stage": current_stage,
         "usd_to_inr_rate": usage.get("usd_to_inr_rate"),
         "fx_source": usage.get("fx_source"),
         "result": result_dict,
     }
-    html = render_dashboard_html([run_record], initial_run_id=run_id, live_api_mode=False)
+    html_str = render_dashboard_html(
+        [run_record],
+        initial_run_id=run_id,
+        expected_story_name=result_dict.get("story_name", run_id),
+        live_api_mode=False,
+    )
     dashboard_path = output_dir / "dashboard.html"
-    dashboard_path.write_text(html, encoding="utf-8")
+    dashboard_path.write_text(html_str, encoding="utf-8")
     return dashboard_path

@@ -164,3 +164,78 @@ def test_run_all_launches_live_localhost_dashboard(tmp_path: Path):
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert f"http://localhost:{free_port}/dashboard" in proc.stdout
     assert (tmp_path / "dashboard_verified.txt").read_text(encoding="utf-8") == "OK"
+
+
+def test_run_all_builds_story_specific_dashboard_url_for_new_and_resumed_runs(tmp_path: Path):
+    stub_run = tmp_path / "run.py"
+    stub_run.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from story_narrator.parser import parse_story_script\n"
+        "cmd = sys.argv[1]\n"
+        "if cmd == 'parse':\n"
+        "    parse_story_script(Path('input_story.txt').read_text(encoding='utf-8'))\n"
+        "elif cmd == 'status':\n"
+        "    resuming = Path('partial.flag').exists()\n"
+        "    print(json.dumps({\n"
+        "        'story_name': 'भूतिया हवेली',\n"
+        "        'run_id': 'भूतिया_हवेली_2026-12-14',\n"
+        "        'status': 'failed' if resuming else 'new',\n"
+        "        'is_resuming': resuming,\n"
+        "        'checkpoint_path': str(Path('logging/story_checkpoint.json').resolve()),\n"
+        "        'log_path': str(Path('logging/story_run.log').resolve()),\n"
+        "        'completed_audio': ['scene_01'] if resuming else [],\n"
+        "        'pending_audio': ['scene_02'],\n"
+        "        'completed_images': ['scene_01'] if resuming else [],\n"
+        "        'pending_images': ['scene_02'],\n"
+        "    }, ensure_ascii=False))\n"
+        "elif cmd == 'generate':\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "input_story.txt").write_text(
+        (PROJECT_ROOT / "sample_story.txt").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+
+    venv_python = PROJECT_ROOT / ".venv" / "bin" / "python"
+    base_env = {
+        "RUN_ALL_ROOT_DIR": str(tmp_path),
+        "PYTHON_BIN": str(venv_python),
+        "PYTHONPATH": str(PROJECT_ROOT),
+        "DASHBOARD_PORT": str(free_port),
+        "DASHBOARD_LOG": str(tmp_path / "dash.log"),
+        "OPEN_BROWSER": "0",
+        "DASHBOARD_WAIT": "0",
+        "PATH": "/usr/bin:/bin",
+    }
+
+    # 1. Brand-new story -> launches a new story-titled dashboard URL
+    proc_new = subprocess.run(
+        ["bash", str(RUN_ALL_SCRIPT)],
+        cwd=str(tmp_path),
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Launching new story dashboard for 'भूतिया हवेली'" in proc_new.stdout
+    assert "run_id=" in proc_new.stdout
+    assert "story_name=" in proc_new.stdout
+
+    # 2. Partial/interrupted story -> resumes existing story dashboard URL
+    (tmp_path / "partial.flag").write_text("1", encoding="utf-8")
+    proc_resume = subprocess.run(
+        ["bash", str(RUN_ALL_SCRIPT)],
+        cwd=str(tmp_path),
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Resuming existing dashboard for 'भूतिया हवेली'" in proc_resume.stdout
+    assert "run_id=" in proc_resume.stdout

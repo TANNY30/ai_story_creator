@@ -247,6 +247,51 @@ class StoryNarratorPipeline:
         self._tts_backend = tts_backend
         self._image_backend = image_backend
 
+    def _seed_cached_usage_from_checkpoint(
+        self,
+        checkpoint: CheckpointManager,
+        *,
+        regenerate_audio: bool,
+        regenerate_images: bool,
+    ) -> list[TokenUsageEntry]:
+        """Pre-load completed stages from a prior unfinished run so resumed dashboards keep telemetry immediately."""
+        seeded: list[TokenUsageEntry] = []
+
+        def _append_from_bucket(bucket: dict, *, min_size: int) -> None:
+            for rec in bucket.values():
+                if not isinstance(rec, dict):
+                    continue
+                path_raw = rec.get("path")
+                usage_raw = rec.get("usage")
+                if not path_raw or not isinstance(usage_raw, dict):
+                    continue
+                path_obj = Path(path_raw)
+                if not path_obj.is_file() or path_obj.stat().st_size <= min_size:
+                    continue
+                try:
+                    entry = TokenUsageEntry.model_validate(usage_raw)
+                except Exception:
+                    continue
+                prior_src = entry.prior_run_usage_source or (
+                    "api" if entry.usage_source == "api" else "estimated"
+                )
+                seeded.append(
+                    entry.model_copy(
+                        update={
+                            "is_cached": True,
+                            "usage_source": "cached",
+                            "prior_run_usage_source": prior_src,
+                            "latency_sec": 0.0,
+                        }
+                    )
+                )
+
+        if not regenerate_audio:
+            _append_from_bucket(checkpoint.state.get("completed_audio") or {}, min_size=44)
+        if not regenerate_images:
+            _append_from_bucket(checkpoint.state.get("completed_images") or {}, min_size=0)
+        return seeded
+
     def _get_tts_backend(
         self,
         *,
@@ -955,13 +1000,18 @@ class StoryNarratorPipeline:
         manifest_path = output_dir / "manifest.json"
         usd_to_inr_rate, fx_source = fetch_usd_to_inr_rate()
         live_lock = threading.Lock()
-        live_entries: list[TokenUsageEntry] = []
+        live_entries: list[TokenUsageEntry] = self._seed_cached_usage_from_checkpoint(
+            checkpoint,
+            regenerate_audio=regenerate_audio,
+            regenerate_images=regenerate_images,
+        )
 
         def flush_live_manifest(
             stage_name: str,
             *,
             run_status: str = "running",
             llm_status: str = "RUNNING",
+            write_static_dashboard: bool = False,
         ) -> None:
             with live_lock:
                 live_usage = build_usage_summary(
@@ -973,6 +1023,18 @@ class StoryNarratorPipeline:
                     usd_to_inr_rate=usd_to_inr_rate,
                     fx_source=fx_source,
                 )
+                live_result_dict = {
+                    "story_name": script.story_name,
+                    "output_dir": str(output_dir.resolve()),
+                    "images_dir": str(images_dir.resolve()),
+                    "video_resolution": f"{video_resolution} ({dimensions[0]}x{dimensions[1]})",
+                    "sync_mode": sync_mode,
+                    "tts_model": tts_model,
+                    "tts_voice": tts_voice,
+                    "image_model": image_model,
+                    "created_at": ts.isoformat(),
+                    "usage": live_usage.model_dump(mode="json"),
+                }
                 live_payload = {
                     "status": run_status,
                     "llm_status": llm_status,
@@ -980,18 +1042,7 @@ class StoryNarratorPipeline:
                     "current_stage": stage_name,
                     "usd_to_inr_rate": usd_to_inr_rate,
                     "fx_source": fx_source,
-                    "result": {
-                        "story_name": script.story_name,
-                        "output_dir": str(output_dir.resolve()),
-                        "images_dir": str(images_dir.resolve()),
-                        "video_resolution": f"{video_resolution} ({dimensions[0]}x{dimensions[1]})",
-                        "sync_mode": sync_mode,
-                        "tts_model": tts_model,
-                        "tts_voice": tts_voice,
-                        "image_model": image_model,
-                        "created_at": ts.isoformat(),
-                        "usage": live_usage.model_dump(mode="json"),
-                    },
+                    "result": live_result_dict,
                 }
                 tmp_manifest = manifest_path.with_suffix(".json.tmp")
                 tmp_manifest.write_text(
@@ -999,13 +1050,27 @@ class StoryNarratorPipeline:
                     encoding="utf-8",
                 )
                 tmp_manifest.replace(manifest_path)
+                if write_static_dashboard:
+                    write_run_dashboard(
+                        output_dir,
+                        live_result_dict,
+                        status=run_status,
+                        llm_status=llm_status,
+                        current_stage=stage_name,
+                    )
 
         def record_live_usage(entry: TokenUsageEntry) -> None:
             with live_lock:
-                live_entries.append(entry)
+                for idx, existing in enumerate(live_entries):
+                    if existing.modality == entry.modality and existing.stage_id == entry.stage_id:
+                        live_entries[idx] = entry
+                        break
+                else:
+                    live_entries.append(entry)
             flush_live_manifest(f"completed_{entry.modality}_{entry.stage_id}", llm_status="RUNNING")
 
-        flush_live_manifest("starting_generation", llm_status="RUNNING")
+        initial_stage = "resuming_generation" if live_entries else "starting_generation"
+        flush_live_manifest(initial_stage, llm_status="RUNNING")
 
         # 2 & 3. Run Audio Generation and Image Generation in parallel (or sequentially if disabled)
         audio_kwargs = dict(
@@ -1069,7 +1134,12 @@ class StoryNarratorPipeline:
                 image_out = self._run_image_track(**image_kwargs)
         except Exception as exc:
             checkpoint.mark_failed(str(exc))
-            flush_live_manifest("llm_calls_failed", run_status="failed", llm_status="FAILED")
+            flush_live_manifest(
+                "llm_calls_failed",
+                run_status="failed",
+                llm_status="FAILED",
+                write_static_dashboard=True,
+            )
             raise
         gen_phase_sec = time.perf_counter() - gen_phase_t0
         flush_live_manifest("stitching_video", run_status="running", llm_status="ENDED")

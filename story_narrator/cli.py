@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import sys
+import unicodedata
 from pathlib import Path
 
 import uvicorn
@@ -284,6 +285,10 @@ def main(
             if p.is_file() and p.stat().st_size > 0:
                 summary["pending_images"].remove(sid)
                 summary["completed_images"].append(sid)
+
+        summary["run_id"] = unicodedata.normalize("NFC", out_dir.name)
+        summary["output_dir"] = str(out_dir.resolve())
+        summary["is_resuming"] = bool(summary["completed_audio"] or summary["completed_images"])
 
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0

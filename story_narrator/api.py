@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import unicodedata
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -252,16 +253,25 @@ def create_app(
     @app.get("/api/runs/{run_id}")
     def get_run(run_id: str) -> dict:
         """Return manifest and token telemetry for a specific run directory."""
+        norm_id = unicodedata.normalize("NFC", run_id)
         for run in load_run_manifests(cfg.output_base_dir):
-            if run["run_id"] == run_id:
+            if run["run_id"] == norm_id:
                 return run
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
 
     @app.get("/dashboard", response_class=HTMLResponse)
-    def dashboard_page(run_id: str | None = Query(default=None)) -> HTMLResponse:
+    def dashboard_page(
+        run_id: str | None = Query(default=None),
+        story_name: str | None = Query(default=None),
+    ) -> HTMLResponse:
         """Interactive token usage and scene-by-scene context window dashboard."""
         runs = load_run_manifests(cfg.output_base_dir)
-        html = render_dashboard_html(runs, initial_run_id=run_id, live_api_mode=True)
+        html = render_dashboard_html(
+            runs,
+            initial_run_id=run_id,
+            expected_story_name=story_name,
+            live_api_mode=True,
+        )
         return HTMLResponse(content=html)
 
     return app

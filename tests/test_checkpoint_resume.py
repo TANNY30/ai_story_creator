@@ -164,6 +164,20 @@ def test_checkpoint_persists_under_logging_and_resumes_from_scene_3(tmp_path: Pa
         "scene_02",
         "scene_03",
     ]
+    # Partial run also saved its manifest & story-titled dashboard.html so resuming reopens it
+    partial_out_dir = Path(ckpt_data["output_dir"])
+    partial_dash = partial_out_dir / "dashboard.html"
+    assert partial_dash.is_file()
+    partial_dash_html = partial_dash.read_text(encoding="utf-8")
+    assert "<title>चेकपॉइंट कहानी — StoryNarrator Usage Dashboard</title>" in partial_dash_html
+    assert "LLM CALLS: FAILED" in partial_dash_html
+
+    # Verify seeding cached usage from checkpoint pre-populates completed stages with zero duplicates
+    seeded = pipe1._seed_cached_usage_from_checkpoint(
+        ckpt, regenerate_audio=False, regenerate_images=False
+    )
+    assert len(seeded) == 6  # 4 completed audio + 2 completed images
+    assert all(e.is_cached and e.usage_source == "cached" and e.total_tokens > 0 for e in seeded)
 
     # --- RUN 2: Resumes cleanly from Scene 3 without repeating Scenes 1-2 or any audio ---
     tts2 = CountingTTSBackend()

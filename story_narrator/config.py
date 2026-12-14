@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_SYSTEM_INSTRUCTION = (
     "Narrate this Hindi horror story in a slow, eerie, suspenseful midnight-radio tone. "
-    "Keep your voice low and hushed, pause dramatically after ellipses but don't pause for more than 2 seconds, and let fear creep "
+    "Keep your voice low and hushed whereever required, pause dramatically after ellipses but don't pause for more than 2 seconds, and let fear creep "
     "into your breath during tense moments. Start narration by mentioning story name in the start itself."
 )
 

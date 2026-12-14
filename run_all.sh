@@ -43,6 +43,13 @@ if [[ $# -gt 0 && "$1" != -* ]]; then
   STORY_FILE="$1"
 fi
 
+FRESH_MODE="0"
+for arg in "$@"; do
+  if [[ "$arg" == "--fresh" ]]; then
+    FRESH_MODE="1"
+  fi
+done
+
 echo "==> [1/3] Validating story script (free dry-run parse)..."
 if [[ -n "$STORY_FILE" ]]; then
   if ! "$PYTHON" "$ROOT_DIR/run.py" parse "$STORY_FILE" > /dev/null; then
@@ -59,6 +66,9 @@ echo "    Script parsed successfully."
 
 # Inspect checkpoint / existing story progress under logging/
 RUN_LOG="$LOGGING_DIR/story_run.log"
+STORY_NAME=""
+STORY_RUN_ID=""
+IS_RESUMING="0"
 STATUS_JSON=""
 if [[ -n "$STORY_FILE" ]]; then
   STATUS_JSON=$(LOGGING_DIR="$LOGGING_DIR" OUTPUT_BASE_DIR="$ROOT_DIR/output" IMAGES_OUTPUT_DIR="$ROOT_DIR/images_generated" THUMBNAILS_OUTPUT_DIR="$ROOT_DIR/thumbnails" "$PYTHON" "$ROOT_DIR/run.py" status "$STORY_FILE" 2>/dev/null || true)
@@ -68,6 +78,12 @@ fi
 
 if [[ -n "$STATUS_JSON" ]]; then
   RUN_LOG=$("$PYTHON" -c "import json, sys; d=json.loads(sys.stdin.read()); print(d.get('log_path') or '')" <<< "$STATUS_JSON" 2>/dev/null || echo "$LOGGING_DIR/story_run.log")
+  STORY_NAME=$("$PYTHON" -c "import json, sys; d=json.loads(sys.stdin.read()); print(d.get('story_name') or '')" <<< "$STATUS_JSON" 2>/dev/null || echo "")
+  STORY_RUN_ID=$("$PYTHON" -c "import json, sys; d=json.loads(sys.stdin.read()); print(d.get('run_id') or '')" <<< "$STATUS_JSON" 2>/dev/null || echo "")
+  IS_RESUMING=$("$PYTHON" -c "import json, sys; d=json.loads(sys.stdin.read()); print('1' if d.get('is_resuming') else '0')" <<< "$STATUS_JSON" 2>/dev/null || echo "0")
+  if [[ "$FRESH_MODE" == "1" ]]; then
+    IS_RESUMING="0"
+  fi
   "$PYTHON" -c "
 import json, sys
 d = json.loads(sys.stdin.read())
@@ -78,15 +94,27 @@ if done_a or done_i:
     print(f\"==> Checkpoint / existing assets found for '{d['story_name']}' (status: {d['status']})\")
     print(f'    Audio done:  {len(done_a)}/{tot_a} | Remaining: {pend_a if pend_a else \"none\"}')
     print(f'    Images done: {len(done_i)}/{tot_i} | Remaining: {pend_i if pend_i else \"none\"}')
-    print(f\"    Resuming only pending items (pass --fresh to restart from Scene 1).\")
+    print(f\"    Resuming existing dashboard & pending items (pass --fresh to restart from Scene 1).\")
 else:
-    print(f\"==> Starting fresh run for '{d['story_name']}' (checkpoint: {d['checkpoint_path']})\")
+    print(f\"==> Starting fresh run & new dashboard for '{d['story_name']}' (checkpoint: {d['checkpoint_path']})\")
 " <<< "$STATUS_JSON" 2>/dev/null || true
 fi
 
-DASHBOARD_URL="http://localhost:${DASHBOARD_PORT}/dashboard"
+DASHBOARD_BASE_URL="http://localhost:${DASHBOARD_PORT}/dashboard"
+DASHBOARD_URL="$DASHBOARD_BASE_URL"
+if [[ -n "$STORY_RUN_ID" ]]; then
+  DASHBOARD_QUERY=$("$PYTHON" -c "import sys, urllib.parse; print(urllib.parse.urlencode({'run_id': sys.argv[1], 'story_name': sys.argv[2]}))" "$STORY_RUN_ID" "$STORY_NAME")
+  DASHBOARD_URL="${DASHBOARD_BASE_URL}?${DASHBOARD_QUERY}"
+fi
+
 if [[ "$NO_DASHBOARD" != "1" ]]; then
-  echo "==> [2/3] Launching live dashboard at ${DASHBOARD_URL} ..."
+  if [[ "$IS_RESUMING" == "1" && -n "$STORY_NAME" ]]; then
+    echo "==> [2/3] Resuming existing dashboard for '${STORY_NAME}' at ${DASHBOARD_URL} ..."
+  elif [[ -n "$STORY_NAME" ]]; then
+    echo "==> [2/3] Launching new story dashboard for '${STORY_NAME}' at ${DASHBOARD_URL} ..."
+  else
+    echo "==> [2/3] Launching live dashboard at ${DASHBOARD_URL} ..."
+  fi
   PORT_IN_USE=$("$PYTHON" -c "import socket; s=socket.socket(); rc=s.connect_ex(('127.0.0.1', int('${DASHBOARD_PORT}'))); s.close(); print('1' if rc == 0 else '0')")
   if [[ "$PORT_IN_USE" == "1" ]]; then
     echo "    Dashboard server already listening on port ${DASHBOARD_PORT}."

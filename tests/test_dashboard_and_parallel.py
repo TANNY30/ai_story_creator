@@ -311,3 +311,17 @@ def test_parallel_audio_and_image_generation_and_dashboard_routes(tmp_path: Path
     assert r_dash.status_code == 200
     assert "text/html" in r_dash.headers["content-type"]
     assert "StoryNarrator Usage Dashboard" in r_dash.text
+    assert "<title>आख़िरी कमरा — StoryNarrator Usage Dashboard</title>" in r_dash.text
+    assert '<span id="dashboardTitle">आख़िरी कमरा</span>' in r_dash.text
+
+    # Requesting a dashboard for a brand-new story (not yet written to output/)
+    # must open a new dashboard titled with that story rather than falling back to the old story
+    r_new = client.get(
+        "/dashboard",
+        params={"run_id": "नई_हवेली_2026-12-14", "story_name": "नई हवेली"},
+    )
+    assert r_new.status_code == 200
+    assert "<title>नई हवेली — StoryNarrator Usage Dashboard</title>" in r_new.text
+    assert '<span id="dashboardTitle">नई हवेली</span>' in r_new.text
+    assert '"pinned_run_id": "नई_हवेली_2026-12-14"' in r_new.text
+    assert '"expected_story_name": "नई हवेली"' in r_new.text

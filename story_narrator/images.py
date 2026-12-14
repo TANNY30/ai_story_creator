@@ -201,6 +201,7 @@ def build_end_screen_prompt(
     template_ref = (
         "Recreate the EXACT 16:9 YouTube end-screen structure, layout, proportions, and UI overlays "
         "from the END SCREEN LAYOUT TEMPLATE image provided above."
+        "If story scene images are of day time, ignore the template's night-time lighting, moon and instead create a cohesive moody midnight-horror montage "
         if has_template
         else "Create a cinematic 16:9 YouTube horror end-screen frame."
     )
@@ -296,9 +297,9 @@ def build_thumbnail_prompt(
 ) -> str:
     """Build detailed instructions for the 16:9 YouTube horror thumbnail matching the template."""
     template_ref = (
-        "Recreate the EXACT 16:9 YouTube horror thumbnail layout, visual hierarchy, typography style, "
-        "blood drips, cracked glass framing, and high-contrast moonlit blue + blood-red lighting "
-        "from the THUMBNAIL LAYOUT TEMPLATE image provided above."
+        "Recreate the 16:9 YouTube horror thumbnail layout, visual hierarchy, typography style but change background as per scenes from the story. "
+        "blood drips, cracked glass framing, and high-contrast moonlit blue + blood-red lighting if scenes/scene images are night-time else replace moon and window with something cohesive with the story's scene images and sinister atmosphere."
+        "the THUMBNAIL LAYOUT TEMPLATE image has been provided above. But, exactly follow that if scenes are of night-time, else go with sun or day time lighting and a cohesive sinister atmosphere."
         if has_template
         else "Create a dramatic, high-CTR 16:9 Indian horror YouTube thumbnail."
     )
